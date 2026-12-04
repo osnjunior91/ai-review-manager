@@ -4,14 +4,20 @@
 
 AI Review Manager is a Python/FastAPI learning and portfolio project that turns customer feedback into structured, actionable insights using Google Gemini or OpenAI. It processes a synthetic iFood-style review dataset, stores AI results in MongoDB, exposes reporting APIs, and can be explored with Metabase dashboards.
 
-**Status: MVP implemented and demonstrated locally.** The API, MongoDB persistence, batch processing, reporting endpoints, and local Metabase exploration have been exercised. This is a demonstration project, **not a production-ready iFood integration**.
+**Status: iFood Review v2 integration implemented and covered by mocked HTTP
+tests.** Live authorization and publishing still require valid iFood distributed
+application credentials and authorization by the merchant in Portal do Parceiro.
+The synthetic dataset remains available and is identified by store `MOCK`.
 
 ## Highlights
 
 - **100 synthetic reviews** in `data/reviews_mock.json`, with a review listing endpoint.
+- **iFood Review v2:** distributed OAuth, merchant authorization, pagination,
+  UTC period conversion, import, AI analysis and explicitly approved publishing.
 - **LLM abstraction:** provider interface, factory, Gemini and OpenAI adapters, external Markdown prompt, and validated analysis schema.
 - **Structured insights:** sentiment (`POSITIVE`, `NEGATIVE`, `NEUTRAL`, `MIXED`), satisfaction score, reasons, keywords, praises, criticisms, categories, severity, human-attention flag, and suggested reply.
-- **End-to-end batch analysis:** `POST /reviews/analyze` selects uncompleted mock reviews and processes them through the AI service.
+- **End-to-end analysis:** `POST /reviews/analyze` imports source reviews and
+  processes them through the configured AI service.
 - **MongoDB persistence:** original review comment, analysis, processing state, model/provider metadata, token usage, and timestamps.
 - **Idempotent coordination:** compound unique identity index, atomic processing leases, token-checked completion, failure recording, and cached completed results.
 - **Reporting APIs:** paginated/filterable analyses, individual analysis, aggregate statistics, and token usage with optional cost estimates.
@@ -52,7 +58,10 @@ flowchart TD
     Metabase[Metabase dashboards] --> Mongo
 ```
 
-The batch service currently uses a fixed demonstration tenant (`nuvem-roxa-001`) and platform (`IFOOD`). It **does not fetch reviews from iFood**; those identifiers describe the synthetic dataset. Metabase is a separate tool connected to the database, not a frontend embedded in FastAPI.
+The mock batch endpoint is controlled by `DEMO_TENANT_ID` and uses
+`external_store_id=MOCK`. Real iFood reviews use the merchant UUID, so reports
+can filter with `external_store_id`. Metabase is a separate tool connected to
+the database, not a frontend embedded in FastAPI.
 
 ### Processing and failure behavior
 
@@ -63,7 +72,15 @@ The batch service currently uses a fixed demonstration tenant (`nuvem-roxa-001`)
 5. Errors are registered through `fail()` when the worker still owns the reservation. Failed reviews can be retried.
 6. Previously completed reviews can be returned from persistence instead of calling the model again.
 
-The unique MongoDB index on `(tenant_id, platform, external_review_id)` prevents duplicate review identities. **This is not exactly-once external AI execution:** a crash after the provider call or an expired lease can cause another provider call, although a stale worker cannot overwrite a newer completed result.
+The unique MongoDB analysis index on
+`(tenant_id, platform, external_store_id, external_review_id)` prevents
+duplicates between multiple stores. Existing analyses are automatically assigned
+store `MOCK` before the old three-field unique index is replaced. Imported
+reviews have a separate four-field unique index in the `reviews` collection.
+**This is not exactly-once external AI execution:** a crash after the provider
+call or an expired lease can cause another provider call, although a stale
+worker cannot overwrite a newer completed result. A SHA-256 content hash reuses
+the completed result when the imported comment is unchanged.
 
 ## Project Layout
 
@@ -127,9 +144,33 @@ AI_PROVIDER=gemini
 AI_MODEL=gemini-2.5-flash-lite
 AI_PROMPT_PATH=app/prompts/review_analysis_prompt.md
 GEMINI_API_KEY=your_key_here
+
+DEMO_ENABLED=true
+DEMO_TENANT_ID=nuvem-roxa-001
+API_DEFAULT_TENANT_ID=loja-teste
+
+IFOOD_ENABLED=true
+IFOOD_BASE_URL=https://merchant-api.ifood.com.br
+IFOOD_CLIENT_ID=your_distributed_app_client_id
+IFOOD_CLIENT_SECRET=your_distributed_app_client_secret
+IFOOD_REQUEST_TIMEOUT_SECONDS=15
+IFOOD_TOKEN_REFRESH_MARGIN_SECONDS=300
+IFOOD_DEFAULT_MERCHANT_ID=16252627-2e04-4696-babb-23179a25b222
+IFOOD_DEFAULT_TIMEZONE=America/Sao_Paulo
+IFOOD_TOKEN_ENCRYPTION_KEY=your_generated_fernet_key
 ```
 
 Choose an AI model available to your account; names and quotas change. To use OpenAI, set `AI_PROVIDER=openai`, choose an available `AI_MODEL`, and configure `OPENAI_API_KEY`.
+
+Generate the required token encryption key once and keep it stable:
+
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Changing this key later prevents existing OAuth tokens from being decrypted.
+The local `.env` is ignored by Git. OAuth access and refresh tokens are encrypted
+before persistence and are never returned by the API or written to logs.
 
 **Never commit your `.env` file, API keys, or real customer information.**
 
@@ -158,49 +199,100 @@ python -m uvicorn app.main:app --reload
 
 - Swagger/OpenAPI: http://127.0.0.1:8000/docs
 - API: http://127.0.0.1:8000
-- Database health: http://127.0.0.1:8000/health/database
 
-### 5. Analyze sample reviews
+## Three-endpoint API
 
-```powershell
-Invoke-RestMethod -Uri "http://127.0.0.1:8000/reviews/analyze" -Method Post -ContentType "application/json" -Body '{"quantity":3}'
-```
-
-The `quantity` field accepts 1–100. The response reports requested/available/selected counts, completed/processing/failed counts, and per-review outcomes. Provider calls can consume billable tokens.
-
-A separate manual provider smoke test is available:
-
-```powershell
-python test_ai.py
-```
-
-## API Reference
+The public API intentionally exposes only:
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/health` | API health |
-| GET | `/health/database` | MongoDB connectivity |
-| GET | `/version` | Version |
-| GET | `/reviews/` | Synthetic review dataset |
-| POST | `/reviews/analyze` | Batch AI analysis of random eligible reviews |
-| GET | `/reviews/analyses` | Paginated stored analyses with filters |
-| GET | `/reviews/analyses/{analysis_id}` | One stored analysis by MongoDB ObjectId |
-| GET | `/reviews/statistics` | Sentiment, satisfaction, categories, severity and attention statistics |
-| GET | `/reviews/usage` | Token usage and optional estimated model cost |
+| GET | `/reviews` | Fetch/import reviews from a source |
+| POST | `/reviews/analyze` | Fetch, analyze and return AI reply suggestions |
+| POST | `/reviews/{review_id}/reply` | Publish an explicitly approved reply |
 
-### Reporting examples
+Every request includes `source` and the returned reviews include the normalized
+`source` property. `source=IFOOD` is currently supported; future adapters can
+use the same endpoints.
+
+### Automatic iFood authorization
+
+Call `GET /reviews` normally. If the store is not linked, this operation starts
+the distributed OAuth flow automatically and returns HTTP 409 with:
+
+- `action: AUTHORIZE_STORE`
+- `attempt_id`
+- `user_code`
+- `verification_url_complete`
+
+Open the returned URL and authorize the merchant. Then repeat the **same
+operation**, adding the headers `X-Authorization-Attempt-Id` and
+`X-Authorization-Code`. The operation completes authorization, persists the
+encrypted tokens, links the merchant and fetches the reviews in that same call.
+The headers keep the one-time authorization code out of the URL.
+
+`/reviews/analyze` and the reply operation accept the same optional values as
+body fields `authorization_attempt_id` and `authorization_code`.
+
+### Fetch the 23 November 2026 reviews
+
+Use `GET /reviews` with:
 
 ```text
-GET /reviews/analyses?page=1&page_size=20&status=COMPLETED&sentiment=NEGATIVE
-GET /reviews/analyses?tenant_id=nuvem-roxa-001&platform=IFOOD&requires_attention=true
-GET /reviews/statistics?tenant_id=nuvem-roxa-001
-GET /reviews/usage?group_by=model
-GET /reviews/usage?group_by=day&ai_provider=gemini
+source=IFOOD
+date_from=2026-11-23T03:00:00Z
+date_to=2026-11-24T02:59:59Z
 ```
 
-`/reviews/analyses` supports `page`, `page_size` (maximum 100), `tenant_id`, `platform`, `status`, `sentiment`, `severity`, `requires_attention`, `start_date`, and `end_date`. The detail endpoint accepts an optional `tenant_id`.
+`tenant_id` defaults to `API_DEFAULT_TENANT_ID`; `merchant_id` defaults to
+`IFOOD_DEFAULT_MERCHANT_ID`. Omit them for the configured test store, or provide
+them explicitly.
 
-`/reviews/statistics` supports tenant, platform and date filters. `/reviews/usage` supports tenant, provider, model and date filters plus `group_by=day|month|model|provider`. Date intervals use UTC, inclusive start and exclusive end; consult Swagger for schemas and validation.
+### Fetch and generate suggestions
+
+```json
+POST /reviews/analyze
+
+{
+  "source": "IFOOD",
+  "date_from": "2026-11-23T03:00:00Z",
+  "date_to": "2026-11-24T02:59:59Z",
+  "quantity": 10
+}
+```
+
+Each completed item contains `suggested_reply`, full structured analysis and
+the normalized review. Repeating the same content reuses the completed analysis.
+Reviews without comments are marked `SKIPPED/NO_COMMENT`.
+
+### Publish an approved reply
+
+```json
+POST /reviews/{review_id}/reply
+
+{
+  "source": "IFOOD",
+  "text": "Obrigado pela avaliação. Vamos cuidar disso."
+}
+```
+
+This does not publish an AI suggestion automatically. It validates and publishes
+only the final text supplied after human approval. The current remote status
+must be `NOT_REPLIED`; the known `PUBLISHED` test reviews are intentionally
+blocked.
+
+### Adding another review source
+
+Implement `ReviewPlatform` from `app/clients/review_platform.py`, return
+`NormalizedReview`, declare `PlatformCapabilities`, register construction in a
+source-specific service/dependency, and reuse `ReviewSourceRepository` plus
+`ReviewProcessingService`. Authentication, cursors/page numbers, date conversion,
+and provider response rules stay in that adapter.
+
+Google Business Profile should use the verified-location review operations with
+OAuth and list/read/write capabilities supported by the granted Google Business
+Profile scopes. Cliente Fiel should only receive an adapter after official
+documentation and test access confirm its available operations; an unsupported
+source must advertise `publish_reply=False` rather than emulate it.
 
 ### AI analysis schema
 
@@ -261,7 +353,11 @@ Tests use mocks for key service/repository and endpoint behavior. Run the manual
 
 **Completed MVP:** REST API, synthetic review processing, structured AI insights, MongoDB storage, reservation/idempotency safeguards, retryable failures, statistics and usage endpoints, and local Metabase visualization.
 
-**Not included / future work:** real iFood API integration and credentials, authentication and authorization for a multi-tenant production deployment, a complete approval/publishing workflow for suggested replies, production observability, lease heartbeat for long-running jobs, and production deployment hardening. OpenAI and Gemini may differ in their schema-enforcement details; verify provider behavior independently.
+**Not included / future work:** authentication and authorization for the internal
+multi-tenant HTTP API, Google Business Profile and Cliente Fiel adapters,
+production observability, lease heartbeat for long-running jobs, and deployment
+hardening. OpenAI and Gemini may differ in their schema-enforcement details;
+verify provider behavior independently.
 
 ## Security
 

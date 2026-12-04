@@ -8,6 +8,7 @@ class AnalysisListItem(BaseModel):
     id: str
     tenant_id: str
     platform: str
+    external_store_id: str = "MOCK"
     external_review_id: str
     review_comment: str | None = None
     status: Literal["PROCESSING", "COMPLETED", "FAILED"]

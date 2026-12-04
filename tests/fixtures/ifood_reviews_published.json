@@ -1,0 +1,36 @@
+{
+  "page": 1,
+  "size": 20,
+  "reviews": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "score": 5,
+      "hasScoreChanged": false,
+      "status": "PUBLISHED",
+      "comment": "Pedido muito bom.",
+      "replies": [],
+      "createdAt": "2026-11-23T12:00:00Z",
+      "order": {"shortId": "1001"},
+      "merchant": {"id": "00000000-0000-4000-8000-000000000010"},
+      "surveyId": "00000000-0000-4000-8000-000000000021",
+      "version": "2.0",
+      "visibility": "PUBLIC"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "score": 4,
+      "hasScoreChanged": false,
+      "status": "PUBLISHED",
+      "comment": null,
+      "replies": [{"text": "Obrigado!", "createdAt": "2026-11-24T12:00:00Z", "from": "MERCHANT"}],
+      "createdAt": "2026-11-23T18:00:00Z",
+      "order": {"shortId": "1002"},
+      "merchant": {"id": "00000000-0000-4000-8000-000000000010"},
+      "surveyId": "00000000-0000-4000-8000-000000000022",
+      "version": "2.0",
+      "visibility": "PUBLIC"
+    }
+  ],
+  "total": 2,
+  "pageCount": 1
+}

@@ -22,6 +22,7 @@ class ReviewQueryService:
         requires_attention: bool | None,
         start_date: datetime | None,
         end_date: datetime | None,
+        external_store_id: str | None = None,
     ) -> dict:
         documents, total = self.repository.list_analyses(
             page=page,
@@ -34,6 +35,7 @@ class ReviewQueryService:
             requires_attention=requires_attention,
             start_date=start_date,
             end_date=end_date,
+            external_store_id=external_store_id,
         )
         items = []
         for document in documents:

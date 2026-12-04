@@ -15,9 +15,10 @@ class ReviewStatisticsService:
         platform: str | None,
         start_date: datetime | None,
         end_date: datetime | None,
+        external_store_id: str | None = None,
     ) -> dict:
         raw = self.repository.get_statistics(
-            tenant_id, platform, start_date, end_date
+            tenant_id, platform, start_date, end_date, external_store_id
         )
         totals = raw.get("totals", [{}])[0] if raw.get("totals") else {}
         sentiments_rows = raw.get("sentiments", [])
@@ -75,9 +76,11 @@ class ReviewStatisticsService:
         start_date: datetime | None,
         end_date: datetime | None,
         group_by: Literal["day", "month", "model", "provider"],
+        external_store_id: str | None = None,
     ) -> dict:
         raw = self.repository.get_usage(
-            tenant_id, ai_provider, ai_model, start_date, end_date, group_by
+            tenant_id, ai_provider, ai_model, start_date, end_date, group_by,
+            external_store_id
         )
         groups = []
         total_analyses = 0

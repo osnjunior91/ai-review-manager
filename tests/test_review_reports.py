@@ -5,7 +5,10 @@ from bson import ObjectId
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.core.dependencies import get_review_batch_service
+from app.core.dependencies import (
+    get_ifood_review_service,
+    get_review_processing_service,
+)
 from app.repositories.review_analysis_repository import ReviewAnalysisRepository
 from app.services.review_query_service import ReviewQueryService
 from app.services.review_statistics_service import ReviewStatisticsService
@@ -111,19 +114,20 @@ def test_usage_missing_metrics():
     assert result["cost_is_complete"] is False
 
 
-def test_swagger_exposes_report_routes():
+def test_swagger_exposes_only_three_global_review_routes():
     client = TestClient(app)
     schema = client.get("/openapi.json").json()
-    assert "/reviews/analyses" in schema["paths"]
-    assert "/reviews/analyses/{analysis_id}" in schema["paths"]
-    assert "/reviews/statistics" in schema["paths"]
-    assert "/reviews/usage" in schema["paths"]
+    assert set(schema["paths"]) == {
+        "/reviews",
+        "/reviews/analyze",
+        "/reviews/{review_id}/reply",
+    }
 
 
 def test_invalid_pagination_is_rejected():
     client = TestClient(app)
     response = client.get("/reviews/analyses?page=0")
-    assert response.status_code == 422
+    assert response.status_code == 404
 
 
 def test_filter_period_is_passed_to_repository():
@@ -147,8 +151,17 @@ def test_filter_period_is_passed_to_repository():
 
 
 def test_post_analyze_endpoint_regression():
-    batch_service = Mock()
-    batch_service.process_random.return_value = {
+    review_service = Mock()
+    review_service.integrations.get_link.return_value = {"timezone": "UTC"}
+    review_service.import_reviews.return_value = {
+        "date_from": "2026-11-23T00:00:00Z",
+        "date_to": "2026-11-24T00:00:00Z",
+        "fetched": 1,
+        "created": 1,
+        "updated": 0,
+        "pages": 1,
+    }
+    review_service.analyze.return_value = {
         "requested": 1,
         "available": 1,
         "selected": 1,
@@ -157,13 +170,23 @@ def test_post_analyze_endpoint_regression():
         "failed": 0,
         "items": [],
     }
-    app.dependency_overrides[get_review_batch_service] = lambda: batch_service
+    processing_service = Mock()
+    app.dependency_overrides[get_ifood_review_service] = lambda: review_service
+    app.dependency_overrides[
+        get_review_processing_service
+    ] = lambda: processing_service
     try:
         client = TestClient(app)
-        response = client.post("/reviews/analyze", json={"quantity": 1})
+        response = client.post("/reviews/analyze", json={
+            "source": "IFOOD",
+            "tenant_id": "default",
+            "quantity": 1,
+            "date_from": "2026-11-23",
+            "date_to": "2026-11-24",
+        })
         assert response.status_code == 200
         assert response.json()["completed"] == 1
-        batch_service.process_random.assert_called_once_with(1)
+        review_service.analyze.assert_called_once()
     finally:
         app.dependency_overrides.clear()
 
@@ -189,3 +212,25 @@ def test_statistics_pipeline_has_no_nested_facet():
     assert len(facet_stages) == 1
     for facet_pipeline in facet_stages[0].values():
         assert not any("$facet" in stage for stage in facet_pipeline)
+
+
+def test_analysis_identity_migration_marks_legacy_mock_and_changes_index():
+    collection = Mock()
+    collection.index_information.return_value = {
+        "uq_tenant_platform_review": {"key": [
+            ("tenant_id", 1), ("platform", 1), ("external_review_id", 1)
+        ]}
+    }
+    database = Mock()
+    database.get_collection.return_value = collection
+
+    ReviewAnalysisRepository(database)
+
+    collection.update_many.assert_called_once_with(
+        {"external_store_id": {"$exists": False}},
+        {"$set": {"external_store_id": "MOCK"}},
+    )
+    collection.drop_index.assert_called_once_with("uq_tenant_platform_review")
+    index_fields = collection.create_index.call_args_list[0].args[0]
+    assert ("external_store_id", 1) in index_fields
+    assert collection.create_index.call_args_list[0].kwargs["unique"] is True

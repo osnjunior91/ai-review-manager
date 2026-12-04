@@ -38,6 +38,7 @@ def list_analyses(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     tenant_id: str | None = None,
     platform: str | None = None,
+    external_store_id: str | None = None,
     status: Literal["PROCESSING", "COMPLETED", "FAILED"] | None = None,
     sentiment: Literal["POSITIVE", "NEGATIVE", "NEUTRAL", "MIXED"] | None = None,
     severity: Literal["LOW", "MEDIUM", "HIGH"] | None = None,
@@ -50,6 +51,7 @@ def list_analyses(
     return service.list_analyses(
         page, page_size, tenant_id, platform, status, sentiment,
         severity, requires_attention, start_date, end_date,
+        external_store_id,
     )
 
 
@@ -66,13 +68,14 @@ def get_analysis(
 def get_statistics(
     tenant_id: str | None = None,
     platform: str | None = None,
+    external_store_id: str | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     service: Annotated[ReviewStatisticsService, Depends(get_review_statistics_service)] = None,
 ):
     validate_date_range(start_date, end_date)
     return service.get_statistics(
-        tenant_id, platform, start_date, end_date
+        tenant_id, platform, start_date, end_date, external_store_id
     )
 
 
@@ -81,6 +84,7 @@ def get_usage(
     tenant_id: str | None = None,
     ai_provider: str | None = None,
     ai_model: str | None = None,
+    external_store_id: str | None = None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     group_by: Literal["day", "month", "model", "provider"] = "model",
@@ -88,5 +92,6 @@ def get_usage(
 ):
     validate_date_range(start_date, end_date)
     return service.get_usage(
-        tenant_id, ai_provider, ai_model, start_date, end_date, group_by
+        tenant_id, ai_provider, ai_model, start_date, end_date, group_by,
+        external_store_id
     )

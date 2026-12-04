@@ -10,6 +10,7 @@ from app.repositories.review_analysis_repository import (
 from app.services.review_processing_service import (
     ReviewProcessingService,
 )
+from app.core.config import get_settings
 
 
 DATA_FILE = (
@@ -30,6 +31,9 @@ class ReviewBatchService:
         self.processing_service = processing_service
 
     def process_random(self, quantity: int) -> dict:
+        settings = get_settings()
+        if not settings.demo_enabled:
+            raise ValueError("The demonstration dataset is disabled")
 
         # Load reviews from JSON
         with DATA_FILE.open("r", encoding="utf-8") as file:
@@ -40,7 +44,7 @@ class ReviewBatchService:
             for item in data["reviews"]
         ]
 
-        tenant_id = "nuvem-roxa-001"
+        tenant_id = settings.demo_tenant_id
         platform = "IFOOD"
 
         # Select reviews not yet completed
@@ -50,7 +54,8 @@ class ReviewBatchService:
             existing = self.repository.find(
                 tenant_id=tenant_id,
                 platform=platform,
-                external_review_id=review.id
+                external_review_id=review.id,
+                external_store_id="MOCK"
             )
 
             if existing is None or existing.status != "COMPLETED":
@@ -78,6 +83,7 @@ class ReviewBatchService:
                     tenant_id=tenant_id,
                     platform=platform,
                     external_review_id=review.id,
+                    external_store_id="MOCK",
                     review_comment=review.comment
                 )
 

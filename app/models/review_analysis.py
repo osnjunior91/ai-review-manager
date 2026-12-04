@@ -24,6 +24,7 @@ class ReviewAnalysis(BaseModel):
     # Review identity
     tenant_id: str = Field(min_length=1)
     platform: str = Field(min_length=1)
+    external_store_id: str = Field(default="MOCK", min_length=1)
     external_review_id: str = Field(min_length=1)
 
     # Processing control
@@ -34,6 +35,7 @@ class ReviewAnalysis(BaseModel):
 
     # Original customer review
     review_comment: str | None = None
+    review_content_hash: str | None = None
 
     # AI result
     analysis: AIAnalysisResult | None = None

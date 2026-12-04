@@ -1,5 +1,6 @@
 
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Literal
 
 from app.core.config import get_settings
@@ -32,14 +33,18 @@ class ReviewProcessingService:
         tenant_id: str,
         platform: str,
         external_review_id: str,
-        review_comment: str
+        review_comment: str,
+        external_store_id: str = "MOCK"
     ) -> ProcessingResult:
+        content_hash = sha256(review_comment.encode("utf-8")).hexdigest()
 
         # 1. Attempt to reserve processing
         token = self.repository.try_acquire(
             tenant_id=tenant_id,
             platform=platform,
-            external_review_id=external_review_id
+            external_review_id=external_review_id,
+            external_store_id=external_store_id,
+            review_content_hash=content_hash
         )
 
         # 2. Reservation not acquired
@@ -47,13 +52,21 @@ class ReviewProcessingService:
             existing = self.repository.find(
                 tenant_id=tenant_id,
                 platform=platform,
-                external_review_id=external_review_id
+                external_review_id=external_review_id,
+                external_store_id=external_store_id
             )
 
             if (
                 existing is not None
                 and existing.status == "COMPLETED"
                 and existing.analysis is not None
+                and (
+                    existing.review_content_hash == content_hash
+                    or (
+                        existing.review_content_hash is None
+                        and existing.review_comment == review_comment
+                    )
+                )
             ):
                 return ProcessingResult(
                     status="COMPLETED",
@@ -84,6 +97,7 @@ class ReviewProcessingService:
                 tenant_id=tenant_id,
                 platform=platform,
                 external_review_id=external_review_id,
+                external_store_id=external_store_id,
                 processing_token=token,
                 review_comment=review_comment,
                 analysis=analysis.model_dump(),
@@ -91,7 +105,8 @@ class ReviewProcessingService:
                 ai_model=response.model,
                 input_tokens=response.input_tokens,
                 output_tokens=response.output_tokens,
-                total_tokens=response.total_tokens
+                total_tokens=response.total_tokens,
+                review_content_hash=content_hash
             )
 
             if not completed:
@@ -113,6 +128,7 @@ class ReviewProcessingService:
                 tenant_id=tenant_id,
                 platform=platform,
                 external_review_id=external_review_id,
+                external_store_id=external_store_id,
                 processing_token=token,
                 error_message=str(error)
             )

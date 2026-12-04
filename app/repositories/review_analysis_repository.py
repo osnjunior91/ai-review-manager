@@ -1,6 +1,6 @@
 
 from pymongo import ASCENDING, DESCENDING
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 from bson import ObjectId
@@ -16,15 +16,26 @@ class ReviewAnalysisRepository:
         self.collection = database.get_collection(
             "review_analyses"
         )
-        # Create a unique compound index
+        self.collection.update_many(
+            {"external_store_id": {"$exists": False}},
+            {"$set": {"external_store_id": "MOCK"}},
+        )
+        indexes = self.collection.index_information()
+        if "uq_tenant_platform_review" in indexes:
+            try:
+                self.collection.drop_index("uq_tenant_platform_review")
+            except OperationFailure:
+                if "uq_tenant_platform_review" in self.collection.index_information():
+                    raise
         self.collection.create_index(
             [
                 ("tenant_id", ASCENDING),
                 ("platform", ASCENDING),
+                ("external_store_id", ASCENDING),
                 ("external_review_id", ASCENDING)
             ],
             unique=True,
-            name="uq_tenant_platform_review"
+            name="uq_tenant_platform_store_review"
         )
         self.collection.create_index(
             [("created_at", DESCENDING), ("_id", DESCENDING)],
@@ -56,12 +67,14 @@ class ReviewAnalysisRepository:
         self,
         tenant_id: str,
         platform: str,
-        external_review_id: str
+        external_review_id: str,
+        external_store_id: str = "MOCK"
     ) -> ReviewAnalysis | None:
 
         document = self.collection.find_one({
             "tenant_id": tenant_id,
             "platform": platform,
+            "external_store_id": external_store_id,
             "external_review_id": external_review_id
         })
 
@@ -77,6 +90,8 @@ class ReviewAnalysisRepository:
         tenant_id: str,
         platform: str,
         external_review_id: str,
+        external_store_id: str = "MOCK",
+        review_content_hash: str | None = None,
         lease_seconds: int = 300
     ) -> str | None:
 
@@ -87,6 +102,7 @@ class ReviewAnalysisRepository:
         identity = {
             "tenant_id": tenant_id,
             "platform": platform,
+            "external_store_id": external_store_id,
             "external_review_id": external_review_id
         }
 
@@ -111,6 +127,17 @@ class ReviewAnalysisRepository:
                 "$or": [
                     {"status": "FAILED"},
                     {
+                        "status": "COMPLETED",
+                        "$and": [
+                            {"review_content_hash": {"$exists": True}},
+                            {
+                                "review_content_hash": {
+                                    "$nin": [None, review_content_hash]
+                                }
+                            },
+                        ],
+                    },
+                    {
                         "status": "PROCESSING",
                         "lease_until": {"$lte": now}
                     }
@@ -123,6 +150,15 @@ class ReviewAnalysisRepository:
                     "lease_until": lease_until,
                     "updated_at": now,
                     "last_error": None
+                },
+                "$unset": {
+                    "analysis": "",
+                    "processed_at": "",
+                    "ai_provider": "",
+                    "ai_model": "",
+                    "input_tokens": "",
+                    "output_tokens": "",
+                    "total_tokens": "",
                 }
             }
         )
@@ -142,7 +178,9 @@ class ReviewAnalysisRepository:
         review_comment: str,
         input_tokens: int | None,
         output_tokens: int | None,
-        total_tokens: int | None
+        total_tokens: int | None,
+        external_store_id: str = "MOCK",
+        review_content_hash: str | None = None
     ) -> bool:
 
         now = datetime.now(timezone.utc)
@@ -151,6 +189,7 @@ class ReviewAnalysisRepository:
             {
                 "tenant_id": tenant_id,
                 "platform": platform,
+                "external_store_id": external_store_id,
                 "external_review_id": external_review_id,
                 "status": "PROCESSING",
                 "processing_token": processing_token,
@@ -160,6 +199,7 @@ class ReviewAnalysisRepository:
                 "$set": {
                     "status": "COMPLETED",
                     "review_comment": review_comment,
+                    "review_content_hash": review_content_hash,
                     "analysis": analysis,
                     "ai_provider": ai_provider,
                     "ai_model": ai_model,
@@ -186,7 +226,8 @@ class ReviewAnalysisRepository:
         platform: str,
         external_review_id: str,
         processing_token: str,
-        error_message: str
+        error_message: str,
+        external_store_id: str = "MOCK"
     ) -> bool:
 
         now = datetime.now(timezone.utc)
@@ -196,6 +237,7 @@ class ReviewAnalysisRepository:
                 "tenant_id": tenant_id,
                 "platform": platform,
                 "external_review_id": external_review_id,
+                "external_store_id": external_store_id,
                 "status": "PROCESSING",
                 "processing_token": processing_token,
                 "lease_until": {"$gt": now}
@@ -248,13 +290,16 @@ class ReviewAnalysisRepository:
         severity: str | None = None,
         requires_attention: bool | None = None,
         start_date: datetime | None = None,
-        end_date: datetime | None = None
+        end_date: datetime | None = None,
+        external_store_id: str | None = None
     ) -> tuple[list[dict], int]:
         query: dict = {}
         if tenant_id:
             query["tenant_id"] = tenant_id
         if platform:
             query["platform"] = platform
+        if external_store_id:
+            query["external_store_id"] = external_store_id
         if status:
             query["status"] = status
         if sentiment:
@@ -289,13 +334,16 @@ class ReviewAnalysisRepository:
         tenant_id: str | None = None,
         platform: str | None = None,
         start_date: datetime | None = None,
-        end_date: datetime | None = None
+        end_date: datetime | None = None,
+        external_store_id: str | None = None
     ) -> dict:
         match: dict = {}
         if tenant_id:
             match["tenant_id"] = tenant_id
         if platform:
             match["platform"] = platform
+        if external_store_id:
+            match["external_store_id"] = external_store_id
         match.update(self._date_filter(start_date, end_date))
 
         pipeline = []
@@ -365,7 +413,8 @@ class ReviewAnalysisRepository:
         ai_model: str | None = None,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
-        group_by: Literal["day", "month", "model", "provider"] = "model"
+        group_by: Literal["day", "month", "model", "provider"] = "model",
+        external_store_id: str | None = None
     ) -> dict:
         match: dict = {}
         if tenant_id:
@@ -374,6 +423,8 @@ class ReviewAnalysisRepository:
             match["ai_provider"] = ai_provider
         if ai_model:
             match["ai_model"] = ai_model
+        if external_store_id:
+            match["external_store_id"] = external_store_id
         match.update(self._date_filter(start_date, end_date))
 
         if group_by == "day":
