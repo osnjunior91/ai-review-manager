@@ -2,7 +2,7 @@
 
 **AI-powered customer review analysis, processing reliability, and business intelligence**
 
-AI Review Manager is a Python/FastAPI learning and portfolio project that turns customer feedback into structured, actionable insights using Google Gemini or OpenAI. It processes a synthetic iFood-style review dataset, stores AI results in MongoDB, exposes reporting APIs, and can be explored with Metabase dashboards.
+AI Review Manager is a Python/FastAPI learning and portfolio project that turns customer feedback into structured, actionable insights using Google Gemini or OpenAI. Its primary review source is the **iFood Review v2 API**: authorized merchants can import real reviews, analyze them, and publish replies only after human approval. A separate synthetic dataset is available for demonstrations. AI results and imported reviews are stored in MongoDB.
 
 **Status: iFood Review v2 integration implemented and covered by mocked HTTP
 tests.** Live authorization and publishing still require valid iFood distributed
@@ -11,16 +11,20 @@ The synthetic dataset remains available and is identified by store `MOCK`.
 
 ## Highlights
 
-- **100 synthetic reviews** in `data/reviews_mock.json`, with a review listing endpoint.
-- **iFood Review v2:** distributed OAuth, merchant authorization, pagination,
-  UTC period conversion, import, AI analysis and explicitly approved publishing.
+- **iFood Review v2 integration:** distributed OAuth, merchant authorization,
+  token refresh, encrypted token storage, paginated imports, timezone-aware
+  date ranges, AI analysis, and explicitly approved reply publishing.
+- **Separate demo dataset:** 100 synthetic reviews in `data/reviews_mock.json`;
+  it is not the source used by the iFood integration.
 - **LLM abstraction:** provider interface, factory, Gemini and OpenAI adapters, external Markdown prompt, and validated analysis schema.
 - **Structured insights:** sentiment (`POSITIVE`, `NEGATIVE`, `NEUTRAL`, `MIXED`), satisfaction score, reasons, keywords, praises, criticisms, categories, severity, human-attention flag, and suggested reply.
 - **End-to-end analysis:** `POST /reviews/analyze` imports source reviews and
   processes them through the configured AI service.
 - **MongoDB persistence:** original review comment, analysis, processing state, model/provider metadata, token usage, and timestamps.
 - **Idempotent coordination:** compound unique identity index, atomic processing leases, token-checked completion, failure recording, and cached completed results.
-- **Reporting APIs:** paginated/filterable analyses, individual analysis, aggregate statistics, and token usage with optional cost estimates.
+- **Reporting services:** paginated/filterable analyses, aggregate statistics,
+  and token usage with optional cost estimates, available to application
+  integrations and Metabase through MongoDB.
 - **Metabase compatibility:** connect directly to MongoDB to build operational and sentiment dashboards.
 - **Automated tests:** pytest suite with mocked external dependencies.
 
@@ -43,9 +47,12 @@ The synthetic dataset remains available and is identified by store `MOCK`.
 ```mermaid
 flowchart TD
     Client[Swagger / HTTP client] --> API[FastAPI controllers]
-    API --> Batch[ReviewBatchService]
-    Batch --> Mock[100 synthetic reviews]
-    Batch --> Processing[ReviewProcessingService]
+    API --> Ifood[IfoodReviewService]
+    Ifood --> OAuth[iFood distributed OAuth]
+    Ifood --> Merchant[iFood Review v2 API]
+    Ifood --> Sources[ReviewSourceRepository]
+    Sources --> MongoSources[(MongoDB: reviews and iFood integration)]
+    API --> Processing[ReviewProcessingService]
     Processing --> Repo[ReviewAnalysisRepository]
     Processing --> AI[AIAnalysisService]
     AI --> Prompt[Markdown prompt]
@@ -53,15 +60,13 @@ flowchart TD
     Factory --> Gemini[Gemini]
     Factory --> OpenAI[OpenAI]
     Repo --> Mongo[(MongoDB: review_analyses)]
-    API --> Reports[Query and statistics services]
-    Reports --> Mongo
     Metabase[Metabase dashboards] --> Mongo
 ```
 
-The mock batch endpoint is controlled by `DEMO_TENANT_ID` and uses
-`external_store_id=MOCK`. Real iFood reviews use the merchant UUID, so reports
-can filter with `external_store_id`. Metabase is a separate tool connected to
-the database, not a frontend embedded in FastAPI.
+The iFood flow stores imported reviews separately from AI analyses and uses the
+merchant UUID as `external_store_id`. The synthetic dataset is kept separate
+from real merchant data. Metabase is a separate tool connected to MongoDB, not
+a frontend embedded in FastAPI.
 
 ### Processing and failure behavior
 
@@ -86,7 +91,8 @@ the completed result when the imported comment is unchanged.
 
 ```text
 app/
-  controllers/     # Health, reviews, analysis, reports
+  controllers/     # Platform review endpoints
+  clients/         # iFood API client and review-platform abstraction
   core/            # Settings, database, dependencies, model rates
   models/          # Review, structured AI output, stored analysis, API schemas
   prompts/         # Brand-specific review analysis instructions
@@ -96,8 +102,8 @@ app/
   main.py          # FastAPI application
 data/
   reviews_mock.json
-tests/             # Automated tests
-test_ai.py         # Manual AI smoke test
+tests/             # Automated tests, including mocked iFood integration tests
+test_repository.py # Repository tests
 .env.example
 requirements.txt
 README.md
@@ -200,7 +206,7 @@ python -m uvicorn app.main:app --reload
 - Swagger/OpenAPI: http://127.0.0.1:8000/docs
 - API: http://127.0.0.1:8000
 
-## Three-endpoint API
+## Review API
 
 The public API intentionally exposes only:
 
@@ -210,9 +216,10 @@ The public API intentionally exposes only:
 | POST | `/reviews/analyze` | Fetch, analyze and return AI reply suggestions |
 | POST | `/reviews/{review_id}/reply` | Publish an explicitly approved reply |
 
-Every request includes `source` and the returned reviews include the normalized
-`source` property. `source=IFOOD` is currently supported; future adapters can
-use the same endpoints.
+These are the three public review routes currently registered in the FastAPI
+application. Every operation uses `source=IFOOD` (the default), and responses
+include the normalized `source` property. Other review platforms are not
+implemented yet.
 
 ### Automatic iFood authorization
 
@@ -347,11 +354,16 @@ A one-review prompt optimization experiment reduced observed total tokens from 1
 python -m pytest -q tests
 ```
 
-Tests use mocks for key service/repository and endpoint behavior. Run the manual `test_ai.py` separately when you explicitly want to exercise a live provider.
+Tests use mocks for external iFood, AI-provider, service/repository, and endpoint
+behavior. They do not require live iFood credentials or publish real replies.
+Review the tests before enabling any manual checks against a live provider.
 
 ## Scope and Future Improvements
 
-**Completed MVP:** REST API, synthetic review processing, structured AI insights, MongoDB storage, reservation/idempotency safeguards, retryable failures, statistics and usage endpoints, and local Metabase visualization.
+**Completed MVP:** REST API, iFood Review v2 OAuth/import/analysis/approved
+publishing, structured AI insights, MongoDB storage, reservation/idempotency
+safeguards, retryable failures, and local Metabase visualization. The synthetic
+review data remains available for demos.
 
 **Not included / future work:** authentication and authorization for the internal
 multi-tenant HTTP API, Google Business Profile and Cliente Fiel adapters,
